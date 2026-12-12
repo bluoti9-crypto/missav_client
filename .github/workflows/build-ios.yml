@@ -1,0 +1,71 @@
+name: Build iOS Unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate iOS platform files
+        run: |
+          flutter create --platforms=ios --org com.jur10n --project-name missav_client .
+
+      - name: Patch Info.plist and Podfile for iOS playback
+        run: |
+          python3 - <<'PY'
+          import plistlib, pathlib, re
+
+          plist_path = pathlib.Path("ios/Runner/Info.plist")
+          with plist_path.open("rb") as f:
+              data = plistlib.load(f)
+
+          data["CFBundleDisplayName"] = "MissAV"
+          data["NSAppTransportSecurity"] = {"NSAllowsArbitraryLoads": True}
+          data["UISupportedInterfaceOrientations"] = [
+              "UIInterfaceOrientationPortrait",
+              "UIInterfaceOrientationLandscapeLeft",
+              "UIInterfaceOrientationLandscapeRight",
+          ]
+          data["UIBackgroundModes"] = ["audio"]
+
+          with plist_path.open("wb") as f:
+              plistlib.dump(data, f)
+
+          # Ensure iOS deployment target >= 13.0 in project.pbxproj
+          pbx = pathlib.Path("ios/Runner.xcodeproj/project.pbxproj")
+          txt = pbx.read_text(encoding="utf-8")
+          txt = re.sub(r"IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;", "IPHONEOS_DEPLOYMENT_TARGET = 13.0;", txt)
+          pbx.write_text(txt, encoding="utf-8")
+          PY
+
+      - name: Install dependencies & build unsigned iOS app
+        run: |
+          flutter pub get
+          flutter build ios --release --no-codesign
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -r build/ios/iphoneos/Runner.app build/ipa/Payload/
+          cd build/ipa
+          zip -r -9 MissAV-1.0.0-ios-unsigned.ipa Payload
+          ls -lh MissAV-1.0.0-ios-unsigned.ipa
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MissAV-ios-unsigned-ipa
+          path: build/ipa/MissAV-1.0.0-ios-unsigned.ipa
+          retention-days: 7
